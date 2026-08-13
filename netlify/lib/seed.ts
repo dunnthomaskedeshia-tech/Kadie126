@@ -1,11 +1,27 @@
 /**
- * One-shot seeding. Guarded by a row in `meta`, so two cold starts racing each
- * other can never double-fill the closet.
+ * One-shot seeding. Guarded by rows in `meta`, so two cold starts racing each
+ * other can never double-fill the closet — and the one that loses the race
+ * waits for the winner instead of serving an empty closet.
  */
 
+import { eq } from "drizzle-orm";
 import { db } from "../../db/index.js";
 import { items, profile, looks, wearLog, calendarEvents, meta } from "../../db/schema.js";
 import { buildWardrobe, buildCalendar, SEED_PROFILE, isoDate } from "./wardrobe.js";
+
+const CLAIM = "seeded";
+const DONE = "seed_done";
+/** How long to wait on the other instance, kept under the function timeout. */
+const WAIT_MS = 6_000;
+/** A claim older than this belonged to an instance that died mid-seed. */
+const STALE_MS = 90_000;
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function findMeta(key: string) {
+  const [row] = await db.select().from(meta).where(eq(meta.key, key)).limit(1);
+  return row;
+}
 
 function mulberry32(seed: number) {
   let a = seed >>> 0;
@@ -18,15 +34,47 @@ function mulberry32(seed: number) {
 }
 
 export async function ensureSeeded(): Promise<void> {
+  if (await findMeta(DONE)) return;
+
+  const claimedAt = new Date();
   const claimed = await db
     .insert(meta)
-    .values({ key: "seeded", value: new Date().toISOString() })
+    .values({ key: CLAIM, value: claimedAt.toISOString() })
     .onConflictDoNothing()
     .returning();
 
-  if (claimed.length === 0) return; // someone else already seeded
+  // Lost the race. The closet is mid-fill, so wait for it rather than handing
+  // back an empty wardrobe on the very first load.
+  if (claimed.length === 0) {
+    const until = claimedAt.getTime() + WAIT_MS;
+    while (Date.now() < until) {
+      await sleep(350);
+      if (await findMeta(DONE)) return;
+    }
+    // Still nothing. If the claim is old, the instance holding it died —
+    // release it so the next request through here can seed.
+    const stale = await findMeta(CLAIM);
+    const age = stale ? Date.now() - Date.parse(stale.value) : 0;
+    if (stale && Number.isFinite(age) && age > STALE_MS) {
+      await db.delete(meta).where(eq(meta.key, CLAIM));
+    }
+    return;
+  }
 
+  try {
+    await fillCloset();
+    await db.insert(meta).values({ key: DONE, value: new Date().toISOString() }).onConflictDoNothing();
+  } catch (error) {
+    // Drop the claim so the next request retries instead of inheriting a
+    // half-filled closet that nothing will ever finish.
+    await db.delete(meta).where(eq(meta.key, CLAIM));
+    throw error;
+  }
+}
+
+async function fillCloset(): Promise<void> {
   const today = new Date();
+
   const wardrobe = buildWardrobe(today);
 
   const inserted: { id: number; category: string; name: string; colour: string }[] = [];

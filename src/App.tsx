@@ -24,7 +24,7 @@ const TABS: { key: Tab; icon: typeof Sun }[] = [
 ];
 
 export function App() {
-  const { state, error, toast, clearToast } = useApp();
+  const { state, error, refresh, toast, clearToast } = useApp();
   const [tab, setTab] = useState<Tab>("TODAY");
   const [sub, setSub] = useState<Sub>(null);
   const [closetFilter, setClosetFilter] = useState("ALL");
@@ -53,6 +53,14 @@ export function App() {
           <p className="body body--muted" style={{ marginTop: 14 }}>
             {error}
           </p>
+          <button
+            type="button"
+            className="rowbtn--outline"
+            style={{ marginTop: 22 }}
+            onClick={() => void refresh()}
+          >
+            Try again
+          </button>
         </div>
       </main>
     );

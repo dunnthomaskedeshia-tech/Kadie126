@@ -39,17 +39,27 @@ export function Today({ onOpenItem }: { onOpenItem: (id: number) => void }) {
   const [shuffle, setShuffle] = useState(0);
   const [outfit, setOutfit] = useState<Outfit | null>(null);
   const [busy, setBusy] = useState(true);
+  const [failed, setFailed] = useState(false);
   const [saved, setSaved] = useState(false);
 
   const load = useCallback(async () => {
     setBusy(true);
-    try {
-      const res = await api.outfit(occasion, shuffle);
-      setOutfit(res.outfit);
-      setSaved(false);
-    } finally {
-      setBusy(false);
+    setFailed(false);
+    // The very first request after a deploy lands while the closet is still
+    // being filled, so one retry covers the cold start.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await api.outfit(occasion, shuffle);
+        setOutfit(res.outfit);
+        setSaved(false);
+        setBusy(false);
+        return;
+      } catch {
+        if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 1500));
+      }
     }
+    setFailed(true);
+    setBusy(false);
   }, [occasion, shuffle]);
 
   useEffect(() => {
@@ -158,7 +168,25 @@ export function Today({ onOpenItem }: { onOpenItem: (id: number) => void }) {
         even
       />
 
-      {busy || !outfit ? (
+      {busy ? (
+        <OutfitSkeleton />
+      ) : failed ? (
+        <div className="empty">
+          <h3 className="h3">No pick for {occasion.toLowerCase()}</h3>
+          <p className="foot" style={{ marginTop: 8 }}>
+            The request came back empty. The connection dropped, or the closet is still being filled
+            after a fresh deploy.
+          </p>
+          <button
+            type="button"
+            className="rowbtn--outline"
+            style={{ marginTop: 18 }}
+            onClick={() => void load()}
+          >
+            Try again
+          </button>
+        </div>
+      ) : !outfit ? (
         <OutfitSkeleton />
       ) : outfit.pieces.length === 0 ? (
         <div className="empty">
